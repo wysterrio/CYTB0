@@ -156,21 +156,9 @@ def download_remote_file(raw_url: str, destination: Path):
         session.close()
 
 
-def analyze_audio(source: Path, workdir: Path):
-    """Decode a bounded analysis copy and run multi-window BPM/key analysis."""
-    wav_path = workdir / "analysis.wav"
+def analyze_audio(wav_path: Path):
+    """Load the analysis WAV created during the MP3 transcode (single decode pass)."""
     try:
-        extract = subprocess.run(
-            [
-                "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-                "-i", str(source), "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE),
-                "-t", str(ANALYSIS_LIMIT_SECONDS), "-sample_fmt", "s16", str(wav_path),
-            ],
-            capture_output=True, text=True, timeout=300,
-        )
-        if extract.returncode != 0 or not wav_path.exists() or wav_path.stat().st_size == 0:
-            return {}
-
         import librosa
 
         y, sr = librosa.load(wav_path, sr=SAMPLE_RATE, mono=True)
@@ -186,18 +174,23 @@ def analyze_audio(source: Path, workdir: Path):
 
 def make_mp3_response(source: Path, workdir: Path, original_name: str):
     output = workdir / "converted.mp3"
+    analysis_wav = workdir / "analysis.wav"
+    # Decode the source once and fan out to both MP3 and a small mono analysis WAV.
+    # This avoids a second full FFmpeg decode pass for BPM/key detection.
     command = [
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-        "-y", "-i", str(source), "-vn",
-        "-codec:a", "libmp3lame", "-b:a", "320k",
-        "-map_metadata", "0", str(output)
+        "-y", "-i", str(source),
+        "-map", "0:a:0", "-vn", "-codec:a", "libmp3lame", "-b:a", "320k",
+        "-map_metadata", "0", str(output),
+        "-map", "0:a:0", "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE),
+        "-t", str(ANALYSIS_LIMIT_SECONDS), "-c:a", "pcm_s16le", str(analysis_wav),
     ]
     result = subprocess.run(command, capture_output=True, text=True, timeout=1800)
     if result.returncode != 0 or not output.exists() or output.stat().st_size == 0:
         detail = result.stderr[-1000:] if result.stderr else "FFmpeg не смог обработать файл."
         raise RuntimeError(detail)
 
-    analysis = analyze_audio(source, workdir)
+    analysis = analyze_audio(analysis_wav) if analysis_wav.exists() else {}
     clean_name = secure_filename(Path(original_name).stem) or "audio"
     response = send_file(
         output,

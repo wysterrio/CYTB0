@@ -11,9 +11,9 @@ import numpy as np
 SAMPLE_RATE = 22050
 HOP_LENGTH = 512
 KEY_HOP_LENGTH = 1024
-ANALYSIS_LIMIT_SECONDS = 8 * 60
-SEGMENT_SECONDS = 45.0
-MAX_SEGMENTS = 6
+ANALYSIS_LIMIT_SECONDS = 6 * 60
+SEGMENT_SECONDS = 32.0
+MAX_SEGMENTS = 4
 
 NOTES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 
@@ -64,27 +64,26 @@ def _key_candidates(chroma_profile: np.ndarray) -> list[dict[str, Any]]:
 
 
 def _extract_key_profile(harmonic: np.ndarray, sr: int, librosa: Any, np: Any) -> np.ndarray | None:
+    """Harmonic CQT chroma profile; avoids the second CENS transform."""
     if harmonic.size < int(sr * 8):
         return None
     try:
-        tuning = librosa.estimate_tuning(y=harmonic, sr=sr, bins_per_octave=36)
-        cqt = librosa.feature.chroma_cqt(
-            y=harmonic, sr=sr, hop_length=KEY_HOP_LENGTH,
-            bins_per_octave=36, n_octaves=7, tuning=tuning,
+        # A single CQT pass retains stronger pitch resolution than STFT chroma while
+        # avoiding the second, redundant CENS transform. HPSS reduces percussion.
+        chroma = librosa.feature.chroma_cqt(
+            y=harmonic,
+            sr=sr,
+            hop_length=KEY_HOP_LENGTH,
+            fmin=librosa.note_to_hz("C1"),
+            n_octaves=7,
+            bins_per_octave=36,
+            tuning=0.0,
         )
-        cens = librosa.feature.chroma_cens(
-            y=harmonic, sr=sr, hop_length=KEY_HOP_LENGTH,
-            bins_per_octave=36, n_octaves=7, tuning=tuning,
-        )
-        # Normalize each frame before combining the two complementary chroma views.
-        cqt = cqt / np.maximum(np.sum(cqt, axis=0, keepdims=True), 1e-9)
-        cens = cens / np.maximum(np.sum(cens, axis=0, keepdims=True), 1e-9)
-        chroma = 0.65 * cqt + 0.35 * cens
-
+        chroma = chroma / np.maximum(np.sum(chroma, axis=0, keepdims=True), 1e-9)
         from scipy.ndimage import median_filter
-        chroma = median_filter(chroma, size=(1, 5), mode="nearest")
+        chroma = median_filter(chroma, size=(1, 3), mode="nearest")
 
-        rms = librosa.feature.rms(y=harmonic, frame_length=2048, hop_length=KEY_HOP_LENGTH)[0]
+        rms = librosa.feature.rms(y=harmonic, frame_length=4096, hop_length=KEY_HOP_LENGTH)[0]
         frame_count = min(chroma.shape[1], rms.size)
         chroma = chroma[:, :frame_count]
         rms = rms[:frame_count]
@@ -92,9 +91,9 @@ def _extract_key_profile(harmonic: np.ndarray, sr: int, librosa: Any, np: Any) -
             return None
 
         active = rms >= max(float(np.max(rms)) * 0.025, float(np.percentile(rms, 35)) * 0.20)
-        if np.count_nonzero(active) < 20:
-            active = rms > float(np.max(rms)) * 0.01
         if np.count_nonzero(active) < 10:
+            active = rms > float(np.max(rms)) * 0.01
+        if np.count_nonzero(active) < 8:
             return None
 
         weights = np.sqrt(np.maximum(rms[active], 1e-8))
@@ -237,7 +236,7 @@ def _confidence_label(score: float) -> str:
 
 
 def analyze_waveform(y: np.ndarray, sr: int = SAMPLE_RATE) -> dict[str, Any]:
-    """Estimate BPM and key from the whole supplied waveform (up to 8 min recommended)."""
+    """Estimate BPM and key from representative sections of the supplied waveform."""
     import librosa
     import numpy as np
 
@@ -274,7 +273,9 @@ def analyze_waveform(y: np.ndarray, sr: int = SAMPLE_RATE) -> dict[str, Any]:
         if float(np.max(np.abs(segment))) < 1e-6:
             continue
         try:
-            harmonic, percussive = librosa.effects.hpss(segment, margin=(8.0, 3.0))
+            harmonic, percussive = librosa.effects.hpss(
+                segment, margin=(8.0, 3.0), n_fft=2048, hop_length=1024
+            )
         except Exception:
             harmonic, percussive = segment, segment
 
@@ -304,6 +305,7 @@ def analyze_waveform(y: np.ndarray, sr: int = SAMPLE_RATE) -> dict[str, Any]:
         "key_alternative": None,
         "analysis_minutes": round(analysis_duration / 60.0, 1),
         "segments_analyzed": len(starts),
+        "analysis_mode": "optimized",
     }
 
     if bpm_estimates:
