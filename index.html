@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101827">
+<title>CYTB · MP3 Converter</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#0b1020;color:#f7f8fc;font:16px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;padding:24px 16px calc(24px + env(safe-area-inset-bottom))}
+main{max-width:540px;margin:7vh auto}
+.card{background:#151e30;border:1px solid #2a3650;border-radius:22px;padding:22px}
+.brand{font-size:12px;letter-spacing:2px;color:#9eafff;font-weight:750}
+h1{font-size:29px;letter-spacing:-.7px;margin:9px 0}
+.muted{color:#aab5c8;line-height:1.5}
+.drop{display:block;margin:22px 0 12px;padding:27px 16px;border:1px dashed #64748b;border-radius:15px;text-align:center;background:#10182a}
+.drop strong{display:block;margin-bottom:7px}
+.drop span{font-size:13px;color:#aab5c8}
+input[type=file]{display:block;max-width:100%;margin:14px auto 0;font-size:13px}
+button{width:100%;border:0;border-radius:13px;background:#9eafff;color:#111827;padding:15px;font-weight:750;font-size:16px;margin-top:14px}
+button:disabled{opacity:.45}
+#filename{font-size:13px;overflow-wrap:anywhere}
+#status{margin-top:17px;line-height:1.5;overflow-wrap:anywhere}
+.note{font-size:12px;color:#8794aa;line-height:1.5;margin-top:18px}
+</style>
+</head>
+<body>
+<main>
+<section class="card">
+  <div class="brand">CYTB / AUDIO TOOLS</div>
+  <h1>MP3 Converter</h1>
+  <p class="muted">Преобразование видео- и аудиофайлов в MP3 с битрейтом 320 kbps.</p>
+  <form id="form">
+    <label class="drop">
+      <strong>Выбрать видео или аудио</strong>
+      <span>MP4 · MOV · MKV · WebM · WAV · M4A и другие</span>
+      <input id="file" name="file" type="file" accept="video/*,audio/*,.mkv,.avi,.flac">
+    </label>
+    <div id="filename" class="muted">Файл не выбран</div>
+    <button id="go" type="submit" disabled>Конвертировать в MP3</button>
+  </form>
+  <div id="status" role="status" aria-live="polite"></div>
+  <p class="note">Файл временно обрабатывается сервером и удаляется после отправки результата. Лимит загрузки — 500 MB. Используйте только материалы, которые вы вправе конвертировать.</p>
+</section>
+</main>
+<script>
+const form=document.querySelector('#form');
+const file=document.querySelector('#file');
+const go=document.querySelector('#go');
+const status=document.querySelector('#status');
+file.addEventListener('change',()=>{
+  go.disabled=!file.files.length;
+  document.querySelector('#filename').textContent=file.files[0]?.name||'Файл не выбран';
+  status.textContent='';
+});
+form.addEventListener('submit',async event=>{
+  event.preventDefault();
+  if(!file.files.length)return;
+  go.disabled=true;
+  status.textContent='Загружаю файл и конвертирую…';
+  try{
+    const data=new FormData();
+    data.append('file',file.files[0]);
+    const response=await fetch('/convert',{method:'POST',body:data});
+    if(!response.ok){
+      let message='Ошибка конвертации';
+      try{message=(await response.json()).error||message}catch(_){}
+      throw new Error(message);
+    }
+    const blob=await response.blob();
+    const url=URL.createObjectURL(blob);
+    const link=document.createElement('a');
+    link.href=url;
+    link.download=(file.files[0].name.replace(/\.[^.]+$/,'')||'audio')+'.mp3';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+    status.textContent='Готово. MP3-файл подготовлен для скачивания.';
+  }catch(error){
+    status.textContent='Ошибка: '+error.message;
+  }finally{
+    go.disabled=!file.files.length;
+  }
+});
+</script>
+</body>
+</html>
